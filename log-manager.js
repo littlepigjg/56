@@ -418,145 +418,237 @@ class LogManager extends EventEmitter {
       outputPath, 
       startTime, 
       endTime,
-      includeProcesses = true
+      includeProcesses = true,
+      includeSummary = true,
+      fields = null,
+      onProgress = null
     } = options;
 
     const matchingFiles = this._findMatchingFiles(startTime, endTime);
+    const totalEstimated = this._estimateTotalCount(matchingFiles, startTime, endTime);
     let totalExported = 0;
+    let processedCount = 0;
+    let lastProgressEmit = 0;
 
-    return new Promise(async (resolve, reject) => {
-      try {
-        let writeStream;
-        
-        if (format === 'csv') {
-          writeStream = fs.createWriteStream(outputPath, { encoding: this.options.encoding });
-          const headers = [
-            '时间',
-            'CPU使用率(%)',
-            '内存使用率(%)',
-            '磁盘使用率(%)',
-            '网络上传(MB/s)',
-            '网络下载(MB/s)',
-            '内存已用(GB)',
-            '内存总量(GB)',
-            '磁盘已用(GB)',
-            '磁盘总量(GB)'
-          ];
-          if (includeProcesses) {
-            headers.push('Top进程名称', 'Top进程CPU(%)', 'Top进程内存(%)');
-          }
-          writeStream.write(headers.join(',') + '\n');
-        } else {
-          writeStream = fs.createWriteStream(outputPath, { encoding: this.options.encoding });
-          writeStream.write('{\n');
-          writeStream.write(`  "generatedAt": "${new Date().toISOString()}",\n`);
-          writeStream.write(`  "startTime": ${startTime ? `"${startTime}"` : 'null'},\n`);
-          writeStream.write(`  "endTime": ${endTime ? `"${endTime}"` : 'null'},\n`);
-          writeStream.write('  "summary": {},\n');
-          writeStream.write('  "data": [\n');
+    const summary = {
+      cpu: { sum: 0, count: 0, avg: 0, max: -Infinity, min: Infinity },
+      memory: { sum: 0, count: 0, avg: 0, max: -Infinity, min: Infinity },
+      disk: { sum: 0, count: 0, avg: 0, max: -Infinity, min: Infinity }
+    };
+
+    const emitProgress = () => {
+      if (onProgress && totalEstimated > 0) {
+        const now = Date.now();
+        if (now - lastProgressEmit >= 200) {
+          lastProgressEmit = now;
+          onProgress({
+            exported: totalExported,
+            total: totalEstimated,
+            percent: Math.min(100, Math.round((totalExported / totalEstimated) * 100)),
+            currentFile: matchingFiles[Math.min(matchingFiles.length - 1, 
+              Math.floor((processedCount / Math.max(1, totalEstimated)) * matchingFiles.length))]?.file || ''
+          });
         }
-
-        const summary = {
-          cpu: { values: [], avg: 0, max: 0, min: 100 },
-          memory: { values: [], avg: 0, max: 0, min: 100 },
-          disk: { values: [], avg: 0, max: 0, min: 100 }
-        };
-
-        let isFirstRecord = true;
-        for (const indexEntry of matchingFiles) {
-          const filePath = path.join(this.options.logDir, indexEntry.file);
-          const stream = fs.createReadStream(filePath, { encoding: this.options.encoding });
-          let buffer = '';
-
-          for await (const chunk of stream) {
-            buffer += chunk;
-            const lines = buffer.split('\n');
-            buffer = lines.pop();
-
-            for (const line of lines) {
-              if (!line.trim()) continue;
-              
-              try {
-                const record = JSON.parse(line);
-                
-                if (startTime && record.timestamp < startTime) continue;
-                if (endTime && record.timestamp > endTime) continue;
-
-                summary.cpu.values.push(record.cpu.usage);
-                summary.memory.values.push(record.memory.usage);
-                summary.disk.values.push(record.disk.usage);
-
-                summary.cpu.max = Math.max(summary.cpu.max, record.cpu.usage);
-                summary.cpu.min = Math.min(summary.cpu.min, record.cpu.usage);
-                summary.memory.max = Math.max(summary.memory.max, record.memory.usage);
-                summary.memory.min = Math.min(summary.memory.min, record.memory.usage);
-                summary.disk.max = Math.max(summary.disk.max, record.disk.usage);
-                summary.disk.min = Math.min(summary.disk.min, record.disk.usage);
-
-                if (format === 'csv') {
-                  const row = [
-                    record.timestamp,
-                    record.cpu.usage,
-                    record.memory.usage,
-                    record.disk.usage,
-                    record.network.upMB,
-                    record.network.downMB,
-                    (record.memory.used / 1024 / 1024 / 1024).toFixed(2),
-                    (record.memory.total / 1024 / 1024 / 1024).toFixed(2),
-                    (record.disk.used / 1024 / 1024 / 1024).toFixed(2),
-                    (record.disk.total / 1024 / 1024 / 1024).toFixed(2)
-                  ];
-                  if (includeProcesses && record.topProcesses && record.topProcesses[0]) {
-                    row.push(
-                      `"${record.topProcesses[0].name.replace(/"/g, '""')}"`,
-                      record.topProcesses[0].cpu,
-                      record.topProcesses[0].mem
-                    );
-                  }
-                  writeStream.write(row.join(',') + '\n');
-                } else {
-                  if (!isFirstRecord) writeStream.write(',\n');
-                  writeStream.write(`    ${JSON.stringify(record)}`);
-                  isFirstRecord = false;
-                }
-
-                totalExported++;
-              } catch {}
-            }
-          }
-        }
-
-        if (format === 'csv') {
-          await new Promise(resolve => writeStream.end(resolve));
-        } else {
-          const calcSummary = (values) => {
-            if (values.length === 0) return { avg: 0, max: 0, min: 0 };
-            const sum = values.reduce((a, b) => a + b, 0);
-            return {
-              avg: parseFloat((sum / values.length).toFixed(2)),
-              max: summary.cpu.max,
-              min: summary.cpu.min
-            };
-          };
-
-          const finalSummary = {
-            cpu: { ...calcSummary(summary.cpu.values), max: summary.cpu.max, min: summary.cpu.min },
-            memory: { ...calcSummary(summary.memory.values), max: summary.memory.max, min: summary.memory.min },
-            disk: { ...calcSummary(summary.disk.values), max: summary.disk.max, min: summary.disk.min }
-          };
-
-          writeStream.write('\n  ],\n');
-          writeStream.write(`  "summary": ${JSON.stringify(finalSummary, null, 2)},\n`);
-          writeStream.write(`  "recordCount": ${totalExported}\n`);
-          writeStream.write('}\n');
-          await new Promise(resolve => writeStream.end(resolve));
-        }
-
-        resolve({ totalExported, outputPath });
-      } catch (err) {
-        reject(err);
       }
-    });
+    };
+
+    const writeStream = fs.createWriteStream(outputPath, { encoding: this.options.encoding });
+    
+    const writeAsync = (data) => {
+      return new Promise((resolve, reject) => {
+        if (writeStream.write(data, this.options.encoding)) {
+          resolve();
+        } else {
+          writeStream.once('drain', resolve);
+        }
+      });
+    };
+
+    try {
+      let isFirstRecord = true;
+      const jsonDataStartPos = format === 'json' ? 0 : 0;
+
+      if (format === 'csv') {
+        const headers = [
+          '时间',
+          'CPU使用率(%)',
+          '内存使用率(%)',
+          '磁盘使用率(%)',
+          '网络上传(MB/s)',
+          '网络下载(MB/s)',
+          '内存已用(GB)',
+          '内存总量(GB)',
+          '磁盘已用(GB)',
+          '磁盘总量(GB)'
+        ];
+        if (includeProcesses) {
+          headers.push('Top进程名称', 'Top进程CPU(%)', 'Top进程内存(%)');
+        }
+        await writeAsync(headers.join(',') + '\n');
+      } else if (format === 'jsonl') {
+        // JSONL 格式：每行一个 JSON 对象
+      } else {
+        await writeAsync('{\n');
+        await writeAsync(`  "generatedAt": "${new Date().toISOString()}",\n`);
+        await writeAsync(`  "startTime": ${startTime ? `"${startTime}"` : 'null'},\n`);
+        await writeAsync(`  "endTime": ${endTime ? `"${endTime}"` : 'null'},\n`);
+        await writeAsync('  "data": [\n');
+      }
+
+      for (const indexEntry of matchingFiles) {
+        const filePath = path.join(this.options.logDir, indexEntry.file);
+        const stream = fs.createReadStream(filePath, { 
+          encoding: this.options.encoding,
+          highWaterMark: 64 * 1024
+        });
+        let buffer = '';
+
+        for await (const chunk of stream) {
+          buffer += chunk;
+          const lines = buffer.split('\n');
+          buffer = lines.pop();
+
+          for (const line of lines) {
+            if (!line.trim()) continue;
+            
+            let record;
+            try {
+              record = JSON.parse(line);
+            } catch {
+              continue;
+            }
+            
+            if (startTime && record.timestamp < startTime) continue;
+            if (endTime && record.timestamp > endTime) continue;
+
+            summary.cpu.sum += record.cpu.usage;
+            summary.cpu.count++;
+            summary.cpu.max = Math.max(summary.cpu.max, record.cpu.usage);
+            summary.cpu.min = Math.min(summary.cpu.min, record.cpu.usage);
+            
+            summary.memory.sum += record.memory.usage;
+            summary.memory.count++;
+            summary.memory.max = Math.max(summary.memory.max, record.memory.usage);
+            summary.memory.min = Math.min(summary.memory.min, record.memory.usage);
+            
+            summary.disk.sum += record.disk.usage;
+            summary.disk.count++;
+            summary.disk.max = Math.max(summary.disk.max, record.disk.usage);
+            summary.disk.min = Math.min(summary.disk.min, record.disk.usage);
+
+            if (format === 'csv') {
+              const row = [
+                record.timestamp,
+                record.cpu.usage,
+                record.memory.usage,
+                record.disk.usage,
+                record.network.upMB,
+                record.network.downMB,
+                (record.memory.used / 1024 / 1024 / 1024).toFixed(2),
+                (record.memory.total / 1024 / 1024 / 1024).toFixed(2),
+                (record.disk.used / 1024 / 1024 / 1024).toFixed(2),
+                (record.disk.total / 1024 / 1024 / 1024).toFixed(2)
+              ];
+              if (includeProcesses && record.topProcesses && record.topProcesses[0]) {
+                row.push(
+                  `"${record.topProcesses[0].name.replace(/"/g, '""')}"`,
+                  record.topProcesses[0].cpu,
+                  record.topProcesses[0].mem
+                );
+              }
+              await writeAsync(row.join(',') + '\n');
+            } else if (format === 'jsonl') {
+              await writeAsync(JSON.stringify(record) + '\n');
+            } else {
+              if (!isFirstRecord) await writeAsync(',\n');
+              await writeAsync(`    ${JSON.stringify(record)}`);
+              isFirstRecord = false;
+            }
+
+            totalExported++;
+            processedCount++;
+            emitProgress();
+          }
+        }
+      }
+
+      if (format === 'csv') {
+        // CSV 格式，summary 作为注释或单独文件
+        if (includeSummary) {
+          const calcAvg = (s) => s.count > 0 ? parseFloat((s.sum / s.count).toFixed(2)) : 0;
+          await writeAsync('\n');
+          await writeAsync('# 统计摘要\n');
+          await writeAsync(`# CPU - 平均:${calcAvg(summary.cpu)}%, 最高:${summary.cpu.max.toFixed(2)}%, 最低:${summary.cpu.min.toFixed(2)}%\n`);
+          await writeAsync(`# 内存 - 平均:${calcAvg(summary.memory)}%, 最高:${summary.memory.max.toFixed(2)}%, 最低:${summary.memory.min.toFixed(2)}%\n`);
+          await writeAsync(`# 磁盘 - 平均:${calcAvg(summary.disk)}%, 最高:${summary.disk.max.toFixed(2)}%, 最低:${summary.disk.min.toFixed(2)}%\n`);
+          await writeAsync(`# 总记录数: ${totalExported}\n`);
+        }
+      } else if (format === 'jsonl') {
+        // JSONL 没有 summary
+      } else {
+        const calcAvg = (s) => s.count > 0 ? parseFloat((s.sum / s.count).toFixed(2)) : 0;
+        
+        await writeAsync('\n  ],\n');
+        
+        if (includeSummary) {
+          const finalSummary = {
+            cpu: { 
+              avg: calcAvg(summary.cpu), 
+              max: parseFloat(summary.cpu.max.toFixed(2)), 
+              min: parseFloat(summary.cpu.min.toFixed(2)) 
+            },
+            memory: { 
+              avg: calcAvg(summary.memory), 
+              max: parseFloat(summary.memory.max.toFixed(2)), 
+              min: parseFloat(summary.memory.min.toFixed(2)) 
+            },
+            disk: { 
+              avg: calcAvg(summary.disk), 
+              max: parseFloat(summary.disk.max.toFixed(2)), 
+              min: parseFloat(summary.disk.min.toFixed(2)) 
+            }
+          };
+          await writeAsync(`  "summary": ${JSON.stringify(finalSummary, null, 2)},\n`);
+        }
+        
+        await writeAsync(`  "recordCount": ${totalExported}\n`);
+        await writeAsync('}\n');
+      }
+
+      await new Promise(resolve => writeStream.end(resolve));
+
+      if (onProgress) {
+        onProgress({
+          exported: totalExported,
+          total: totalExported,
+          percent: 100,
+          done: true
+        });
+      }
+
+      const finalSummary = {
+        cpu: { 
+          avg: summary.cpu.count > 0 ? parseFloat((summary.cpu.sum / summary.cpu.count).toFixed(2)) : 0,
+          max: parseFloat(summary.cpu.max.toFixed(2)),
+          min: parseFloat(summary.cpu.min.toFixed(2))
+        },
+        memory: {
+          avg: summary.memory.count > 0 ? parseFloat((summary.memory.sum / summary.memory.count).toFixed(2)) : 0,
+          max: parseFloat(summary.memory.max.toFixed(2)),
+          min: parseFloat(summary.memory.min.toFixed(2))
+        },
+        disk: {
+          avg: summary.disk.count > 0 ? parseFloat((summary.disk.sum / summary.disk.count).toFixed(2)) : 0,
+          max: parseFloat(summary.disk.max.toFixed(2)),
+          min: parseFloat(summary.disk.min.toFixed(2))
+        }
+      };
+
+      return { totalExported, outputPath, summary: finalSummary };
+    } catch (err) {
+      writeStream.destroy();
+      throw err;
+    }
   }
 
   getFileList() {
