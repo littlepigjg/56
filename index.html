@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>系统监控工具 - System Monitor</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-container">
+    <header class="top-bar">
+      <div class="logo">
+        <span class="logo-icon">📊</span>
+        <h1>系统监控工具</h1>
+      </div>
+      <div class="top-actions">
+        <div class="status-indicator" id="loggingIndicator">
+          <span class="status-dot" id="statusDot"></span>
+          <span id="statusText">待机中</span>
+        </div>
+        <button id="btnStartLog" class="btn btn-primary">开始记录</button>
+        <button id="btnStopLog" class="btn btn-secondary" disabled>停止记录</button>
+        <button id="btnExport" class="btn btn-outline">导出报告</button>
+        <button id="btnSettings" class="btn btn-icon">⚙️</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section class="stats-cards">
+        <div class="stat-card cpu-card">
+          <div class="stat-icon">💻</div>
+          <div class="stat-info">
+            <h3>CPU 使用率</h3>
+            <div class="stat-value"><span id="cpuValue">0</span>%</div>
+            <div class="stat-detail">
+              <span id="cpuCores">0</span> 核心
+            </div>
+          </div>
+          <div class="stat-bar">
+            <div class="stat-bar-fill" id="cpuBar"></div>
+          </div>
+        </div>
+
+        <div class="stat-card memory-card">
+          <div class="stat-icon">🧠</div>
+          <div class="stat-info">
+            <h3>内存使用率</h3>
+            <div class="stat-value"><span id="memoryValue">0</span>%</div>
+            <div class="stat-detail">
+              <span id="memoryUsed">0</span> / <span id="memoryTotal">0</span> GB
+            </div>
+          </div>
+          <div class="stat-bar">
+            <div class="stat-bar-fill" id="memoryBar"></div>
+          </div>
+        </div>
+
+        <div class="stat-card disk-card">
+          <div class="stat-icon">💾</div>
+          <div class="stat-info">
+            <h3>磁盘使用率</h3>
+            <div class="stat-value"><span id="diskValue">0</span>%</div>
+            <div class="stat-detail">
+              <span id="diskUsed">0</span> / <span id="diskTotal">0</span> GB
+            </div>
+          </div>
+          <div class="stat-bar">
+            <div class="stat-bar-fill" id="diskBar"></div>
+          </div>
+        </div>
+
+        <div class="stat-card network-card">
+          <div class="stat-icon">🌐</div>
+          <div class="stat-info">
+            <h3>网络速率</h3>
+            <div class="stat-value network-value">
+              <span class="network-item">⬆ <span id="networkUp">0</span> MB/s</span>
+            </div>
+            <div class="stat-value network-value">
+              <span class="network-item">⬇ <span id="networkDown">0</span> MB/s</span>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="charts-section">
+        <div class="chart-card">
+          <div class="chart-header">
+            <h3>CPU & 内存实时趋势</h3>
+          </div>
+          <div class="chart-container">
+            <canvas id="cpuMemoryChart"></canvas>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-header">
+            <h3>网络实时流量</h3>
+          </div>
+          <div class="chart-container">
+            <canvas id="networkChart"></canvas>
+          </div>
+        </div>
+      </section>
+
+      <section class="bottom-section">
+        <div class="processes-panel">
+          <div class="panel-header">
+            <h3>🔥 资源占用 Top 10 进程</h3>
+            <div class="sort-tabs">
+              <button class="sort-tab active" data-sort="cpu">按 CPU</button>
+              <button class="sort-tab" data-sort="mem">按内存</button>
+            </div>
+          </div>
+          <div class="process-list" id="processList">
+            <div class="loading">加载中...</div>
+          </div>
+        </div>
+
+        <div class="alerts-panel">
+          <div class="panel-header">
+            <h3>⚠️ 告警记录</h3>
+            <span class="badge" id="alertCount">0</span>
+          </div>
+          <div class="alert-list" id="alertList">
+            <div class="empty-state">暂无告警</div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div class="modal-overlay" id="settingsModal">
+      <div class="modal">
+        <div class="modal-header">
+          <h2>告警阈值设置</h2>
+          <button class="btn-close" id="btnCloseSettings">×</button>
+        </div>
+        <div class="modal-body">
+          <div class="setting-item">
+            <label>CPU 告警阈值 (%)</label>
+            <input type="range" id="cpuThreshold" min="10" max="100" value="80">
+            <span class="threshold-value" id="cpuThresholdValue">80%</span>
+          </div>
+          <div class="setting-item">
+            <label>内存告警阈值 (%)</label>
+            <input type="range" id="memoryThreshold" min="10" max="100" value="80">
+            <span class="threshold-value" id="memoryThresholdValue">80%</span>
+          </div>
+          <div class="setting-item">
+            <label>磁盘告警阈值 (%)</label>
+            <input type="range" id="diskThreshold" min="10" max="100" value="90">
+            <span class="threshold-value" id="diskThresholdValue">90%</span>
+          </div>
+          <div class="setting-item">
+            <label>日志写入间隔 (秒)</label>
+            <input type="range" id="logInterval" min="10" max="300" step="10" value="60">
+            <span class="threshold-value" id="logIntervalValue">60秒</span>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-secondary" id="btnCancelSettings">取消</button>
+          <button class="btn btn-primary" id="btnSaveSettings">保存</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="toast-container" id="toastContainer"></div>
+  </div>
+
+  <script src="renderer.js"></script>
+</body>
+</html>
