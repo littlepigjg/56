@@ -1,14 +1,10 @@
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const si = require('systeminformation');
-const fs = require('fs');
 const path = require('path');
+const LogManager = require('./log-manager');
 
 let mainWindow;
 let monitoringInterval = null;
-let logInterval = null;
-let logFilePath = '';
-let isLogging = false;
-let performanceHistory = [];
 let alertThresholds = {
   cpu: 80,
   memory: 80,
@@ -18,6 +14,10 @@ let alertThresholds = {
 let alertHistory = [];
 let maxHistoryPoints = 60;
 let logIntervalMs = 60000;
+let splitStrategy = 'daily';
+let maxFileSize = 50 * 1024 * 1024;
+
+let logManager = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -49,9 +49,11 @@ app.whenReady().then(() => {
   });
 });
 
-app.on('window-all-closed', () => {
+app.on('window-all-closed', async () => {
   stopMonitoring();
-  stopLogging();
+  if (logManager) {
+    await logManager.stop();
+  }
   if (process.platform !== 'darwin') {
     app.quit();
   }
@@ -68,8 +70,8 @@ function startMonitoring() {
       }
       checkAlerts(data);
       
-      if (isLogging) {
-        addToHistory(data);
+      if (logManager && logManager.isLogging) {
+        logManager.addRecord(data);
       }
     } catch (err) {
       console.error('数据采集错误:', err);
@@ -200,82 +202,80 @@ function checkAlerts(data) {
   }
 }
 
-function addToHistory(data) {
-  performanceHistory.push(data);
-  if (performanceHistory.length > 10000) {
-    performanceHistory.shift();
-  }
-}
-
 ipcMain.on('start-logging', async (event) => {
-  if (isLogging) {
-    event.reply('logging-status', { running: true, file: logFilePath });
+  if (logManager && logManager.isLogging) {
+    event.reply('logging-status', getLoggingStatus());
     return;
   }
 
-  const result = await dialog.showSaveDialog(mainWindow, {
-    title: '保存性能日志',
-    defaultPath: `performance_log_${new Date().toISOString().slice(0, 10)}.json`,
-    filters: [
-      { name: 'JSON 文件', extensions: ['json'] },
-      { name: '所有文件', extensions: ['*'] }
-    ]
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: '选择日志保存目录',
+    defaultPath: app.getPath('documents'),
+    properties: ['openDirectory', 'createDirectory']
   });
 
-  if (result.canceled) {
+  if (result.canceled || result.filePaths.length === 0) {
     event.reply('logging-status', { running: false, file: '' });
     return;
   }
 
-  logFilePath = result.filePath;
-  isLogging = true;
-  performanceHistory = [];
-  
-  if (logInterval) clearInterval(logInterval);
-  logInterval = setInterval(() => {
-    saveLogToFile();
-  }, logIntervalMs);
+  const logDir = result.filePaths[0];
 
-  event.reply('logging-status', { running: true, file: logFilePath });
-});
+  logManager = new LogManager({
+    splitStrategy,
+    maxFileSize,
+    flushInterval: Math.max(2000, logIntervalMs),
+    logDir,
+    baseName: 'performance_log'
+  });
 
-ipcMain.on('stop-logging', (event) => {
-  stopLogging();
-  saveLogToFile();
-  event.reply('logging-status', { running: false, file: logFilePath, records: performanceHistory.length });
-});
+  logManager.on('file-created', (info) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('log-file-created', info);
+    }
+  });
 
-function stopLogging() {
-  isLogging = false;
-  if (logInterval) {
-    clearInterval(logInterval);
-    logInterval = null;
-  }
-}
+  logManager.on('flushed', (info) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('log-flushed', info);
+    }
+  });
 
-function saveLogToFile() {
-  if (!logFilePath || performanceHistory.length === 0) return;
-  
+  logManager.on('error', (err) => {
+    console.error('日志管理错误:', err);
+  });
+
   try {
-    const logData = {
-      startTime: performanceHistory[0]?.timestamp,
-      endTime: performanceHistory[performanceHistory.length - 1]?.timestamp,
-      recordCount: performanceHistory.length,
-      data: performanceHistory
-    };
-    fs.writeFileSync(logFilePath, JSON.stringify(logData, null, 2));
+    await logManager.start();
+    event.reply('logging-status', getLoggingStatus());
   } catch (err) {
-    console.error('保存日志失败:', err);
+    event.reply('logging-status', { running: false, file: '', error: err.message });
   }
-}
+});
+
+ipcMain.on('stop-logging', async (event) => {
+  if (logManager) {
+    await logManager.stop();
+  }
+  event.reply('logging-status', getLoggingStatus());
+});
 
 ipcMain.on('get-logging-status', (event) => {
-  event.reply('logging-status', { 
-    running: isLogging, 
-    file: logFilePath,
-    records: performanceHistory.length
-  });
+  event.reply('logging-status', getLoggingStatus());
 });
+
+function getLoggingStatus() {
+  if (!logManager) {
+    return { running: false, file: '', records: 0, files: [] };
+  }
+  return {
+    running: logManager.isLogging,
+    file: logManager.getCurrentFile(),
+    records: logManager.getCurrentRecordCount(),
+    totalRecords: logManager.getTotalRecordCount(),
+    files: logManager.getFileList()
+  };
+}
 
 ipcMain.on('get-alert-history', (event) => {
   event.reply('alert-history', alertHistory);
@@ -283,104 +283,109 @@ ipcMain.on('get-alert-history', (event) => {
 
 ipcMain.on('update-thresholds', (event, thresholds) => {
   alertThresholds = { ...alertThresholds, ...thresholds };
-  event.reply('thresholds-updated', alertThresholds);
+  if (thresholds.splitStrategy) {
+    splitStrategy = thresholds.splitStrategy;
+  }
+  if (thresholds.maxFileSize) {
+    maxFileSize = thresholds.maxFileSize;
+  }
+  event.reply('thresholds-updated', { ...alertThresholds, splitStrategy, maxFileSize });
 });
 
 ipcMain.on('get-thresholds', (event) => {
-  event.reply('thresholds-data', alertThresholds);
+  event.reply('thresholds-data', { ...alertThresholds, splitStrategy, maxFileSize });
 });
 
-ipcMain.on('export-report', async (event) => {
+ipcMain.on('export-report', async (event, options = {}) => {
+  if (!logManager) {
+    event.reply('export-error', { error: '未启动日志记录' });
+    return;
+  }
+
+  const totalRecords = logManager.getTotalRecordCount();
+  if (totalRecords === 0) {
+    event.reply('export-error', { error: '没有可导出的数据' });
+    return;
+  }
+
+  const filters = [];
+  if (options.startTime) filters.push(`开始时间: ${options.startTime}`);
+  if (options.endTime) filters.push(`结束时间: ${options.endTime}`);
+  const filterStr = filters.length > 0 ? `_${filters.map(f => f.replace(/[:\s]/g, '-')).join('_')}` : '';
+
   const result = await dialog.showSaveDialog(mainWindow, {
     title: '导出性能报告',
-    defaultPath: `performance_report_${new Date().toISOString().slice(0, 10)}.csv`,
+    defaultPath: `performance_report_${new Date().toISOString().slice(0, 10)}${filterStr}.${options.format || 'csv'}`,
     filters: [
       { name: 'CSV 文件', extensions: ['csv'] },
-      { name: 'JSON 文件', extensions: ['json'] },
-      { name: '所有文件', extensions: ['*'] }
+      { name: 'JSON 文件', extensions: ['json'] }
     ]
   });
 
   if (result.canceled) return;
 
   const filePath = result.filePath;
+  const format = filePath.endsWith('.csv') ? 'csv' : 'json';
   
   try {
-    if (filePath.endsWith('.csv')) {
-      exportCSV(filePath);
-    } else {
-      exportJSON(filePath);
-    }
-    event.reply('export-success', { file: filePath });
+    const exportResult = await logManager.exportReport({
+      format,
+      outputPath: filePath,
+      startTime: options.startTime,
+      endTime: options.endTime,
+      includeProcesses: options.includeProcesses !== false
+    });
+    
+    event.reply('export-success', { 
+      file: filePath, 
+      count: exportResult.totalExported 
+    });
   } catch (err) {
     event.reply('export-error', { error: err.message });
   }
 });
 
-function exportCSV(filePath) {
-  const headers = '时间,CPU使用率(%),内存使用率(%),磁盘使用率(%),网络上传(MB/s),网络下载(MB/s)\n';
-  const rows = performanceHistory.map(d => [
-    d.timestamp,
-    d.cpu.usage,
-    d.memory.usage,
-    d.disk.usage,
-    d.network.upMB,
-    d.network.downMB
-  ].join(','));
-  
-  fs.writeFileSync(filePath, headers + rows.join('\n'), 'utf-8');
-}
+ipcMain.on('query-history', async (event, options = {}) => {
+  if (!logManager) {
+    event.reply('history-result', { data: [], total: 0, hasMore: false });
+    return;
+  }
 
-function exportJSON(filePath) {
-  const report = {
-    generatedAt: new Date().toISOString(),
-    startTime: performanceHistory[0]?.timestamp || 'N/A',
-    endTime: performanceHistory[performanceHistory.length - 1]?.timestamp || 'N/A',
-    recordCount: performanceHistory.length,
-    summary: generateSummary(),
-    alerts: alertHistory,
-    data: performanceHistory
-  };
-  fs.writeFileSync(filePath, JSON.stringify(report, null, 2));
-}
+  try {
+    const result = await logManager.queryRecords(options);
+    event.reply('history-result', result);
+  } catch (err) {
+    event.reply('history-result', { data: [], total: 0, hasMore: false, error: err.message });
+  }
+});
 
-function generateSummary() {
-  if (performanceHistory.length === 0) return {};
-  
-  const cpuValues = performanceHistory.map(d => d.cpu.usage);
-  const memValues = performanceHistory.map(d => d.memory.usage);
-  const diskValues = performanceHistory.map(d => d.disk.usage);
-  
-  return {
-    cpu: {
-      avg: parseFloat((cpuValues.reduce((a, b) => a + b, 0) / cpuValues.length).toFixed(2)),
-      max: Math.max(...cpuValues),
-      min: Math.min(...cpuValues)
-    },
-    memory: {
-      avg: parseFloat((memValues.reduce((a, b) => a + b, 0) / memValues.length).toFixed(2)),
-      max: Math.max(...memValues),
-      min: Math.min(...memValues)
-    },
-    disk: {
-      avg: parseFloat((diskValues.reduce((a, b) => a + b, 0) / diskValues.length).toFixed(2)),
-      max: Math.max(...diskValues),
-      min: Math.min(...diskValues)
-    }
-  };
-}
-
-ipcMain.on('get-history-data', (event) => {
-  event.reply('history-data', performanceHistory.slice(-maxHistoryPoints));
+ipcMain.on('get-log-files', (event) => {
+  if (!logManager) {
+    event.reply('log-files', []);
+    return;
+  }
+  event.reply('log-files', logManager.getFileList());
 });
 
 ipcMain.on('set-log-interval', (event, ms) => {
   logIntervalMs = ms;
-  if (isLogging && logInterval) {
-    clearInterval(logInterval);
-    logInterval = setInterval(() => {
-      saveLogToFile();
-    }, logIntervalMs);
-  }
   event.reply('log-interval-updated', logIntervalMs);
+});
+
+ipcMain.on('delete-old-logs', async (event, daysToKeep) => {
+  if (!logManager) {
+    event.reply('old-logs-deleted', { count: 0 });
+    return;
+  }
+  
+  try {
+    const count = await logManager.deleteOldFiles(daysToKeep);
+    event.reply('old-logs-deleted', { count });
+  } catch (err) {
+    event.reply('export-error', { error: err.message });
+  }
+});
+
+ipcMain.on('get-history-data', (event) => {
+  event.reply('history-data', []);
 });

@@ -1,0 +1,51 @@
+[
+  {
+    "file": "test_log_2026-06-11_03-34-18.jsonl",
+    "startTime": "2026-06-11T03:34:18.621Z",
+    "endTime": "2026-06-11T03:34:18.626Z",
+    "recordCount": 5,
+    "size": 1441
+  },
+  {
+    "file": "test_log_2026-06-11_03-34-18_1.jsonl",
+    "startTime": "2026-06-11T03:34:18.937Z",
+    "endTime": "2026-06-11T03:34:18.935Z",
+    "recordCount": 5,
+    "size": 1440
+  },
+  {
+    "file": "test_log_2026-06-11_03-34-19.jsonl",
+    "startTime": "2026-06-11T03:34:19.096Z",
+    "endTime": "2026-06-11T03:34:19.093Z",
+    "recordCount": 5,
+    "size": 1439
+  },
+  {
+    "file": "test_log_2026-06-11_03-34-19_1.jsonl",
+    "startTime": "2026-06-11T03:34:19.245Z",
+    "endTime": "2026-06-11T03:34:19.244Z",
+    "recordCount": 5,
+    "size": 1443
+  },
+  {
+    "file": "test_log_2026-06-11_03-34-19_2.jsonl",
+    "startTime": "2026-06-11T03:34:19.395Z",
+    "endTime": "2026-06-11T03:34:20.085Z",
+    "recordCount": 5,
+    "size": 1444
+  },
+  {
+    "file": "test_log_2026-06-11.jsonl",
+    "startTime": "2026-06-11T03:34:20.086Z",
+    "endTime": "2026-06-11T03:34:20.087Z",
+    "recordCount": 0,
+    "size": 1
+  },
+  {
+    "file": "test_log_2026-06-11_1.jsonl",
+    "startTime": "2026-06-11T03:34:20.088Z",
+    "endTime": "2026-06-01T03:34:20.089Z",
+    "recordCount": 5,
+    "size": 800
+  }
+]
